@@ -1,0 +1,9 @@
+node_modules/
+dist/
+auth/
+debug/
+out/
+qr.png
+.env*
+qr.html
+.DS_Store

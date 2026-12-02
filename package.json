@@ -1,0 +1,29 @@
+{
+  "name": "wa-sound-sticker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Figurinhas com som no WhatsApp via Baileys",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/bot.js",
+    "bot": "npm run build && node dist/bot.js",
+    "send": "npm run build --silent && node dist/cli.js",
+    "inspect": "npm run build --silent && node dist/inspect.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.0.0",
+    "pino": "^10.4.0",
+    "qrcode": "^1.5.4",
+    "qrcode-terminal": "^0.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/qrcode": "^1.5.6",
+    "@types/qrcode-terminal": "^0.12.2",
+    "typescript": "5.9"
+  }
+}

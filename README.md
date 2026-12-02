@@ -27,7 +27,8 @@ Para enviar direto pelo terminal (com o bot desligado):
 npm run send -- --to 5511999999999 --media video.mp4
 ```
 
-## Créditos
+## Referências
 
 - [coelhobugado/whatsapp-figurinhas-com-som](https://github.com/coelhobugado/whatsapp-figurinhas-com-som)
 - [DavidRamirez206/whatsapp-sound-sticker-bot](https://github.com/DavidRamirez206/whatsapp-sound-sticker-bot)
+- [whatsmeow PR #1366](https://github.com/tulir/whatsmeow/pull/1366) (estrutura do AudioStickerMessage)

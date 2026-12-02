@@ -59,7 +59,40 @@ type Step = readonly [fps: number, quality: number, detail: number];
 const LADDER: readonly Step[] = [
   [20, 70, 512], [15, 60, 512], [15, 50, 448], [15, 45, 384], [12, 40, 320],
   [12, 35, 256], [10, 30, 224], [10, 25, 192], [8, 20, 160], [6, 15, 128],
+  [5, 10, 112], [4, 8, 96], [3, 5, 80], [2, 3, 64], [2, 0, 48], [1, 0, 48], [1, 0, 32],
 ];
+
+const SAMPLE_WINDOWS = 3;
+const SAMPLE_SECONDS = 1;
+const PREDICT_MARGIN = 0.9;
+
+function sampleStarts(seconds: number): number[] {
+  if (seconds <= SAMPLE_WINDOWS * SAMPLE_SECONDS) return [0];
+  return Array.from({ length: SAMPLE_WINDOWS }, (_, i) => ((seconds - SAMPLE_SECONDS) * (i + 0.5)) / SAMPLE_WINDOWS);
+}
+
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]!, i);
+    }
+  }));
+  return results;
+}
+
+async function predictSizes(src: string, seconds: number, ladder: readonly Step[], dir: string): Promise<number[]> {
+  const starts = sampleStarts(seconds);
+  const windowSeconds = starts.length === 1 ? seconds : SAMPLE_SECONDS;
+  const jobs = ladder.flatMap((step, s) => starts.map((start, w) => ({ step, s, start, out: join(dir, `amostra-${s}-${w}.webp`) })));
+  const sizes = await mapLimit(jobs, 4, job => encodeWebp(src, false, windowSeconds, job.step, job.out, job.start).then(b => b.length));
+  return ladder.map((_, s) => {
+    const total = jobs.reduce((sum, job, i) => (job.s === s ? sum + sizes[i]! : sum), 0);
+    return (total / (starts.length * windowSeconds)) * seconds;
+  });
+}
 
 function visualFilter([fps, , detail]: Step): string {
   const S = STICKER_SIZE;
@@ -73,9 +106,10 @@ function visualFilter([fps, , detail]: Step): string {
   return `fps=${fps},${shrink},${grow},setsar=1,format=yuva420p`;
 }
 
-async function encodeWebp(src: string, still: boolean, seconds: number, step: Step, out: string): Promise<Buffer> {
+async function encodeWebp(src: string, still: boolean, seconds: number, step: Step, out: string, start = 0): Promise<Buffer> {
   const [, quality] = step;
-  const input = still ? ['-loop', '1', '-t', seconds.toFixed(3), '-i', src] : ['-t', seconds.toFixed(3), '-i', src];
+  const seek = start > 0 ? ['-ss', start.toFixed(3)] : [];
+  const input = still ? ['-loop', '1', '-t', seconds.toFixed(3), '-i', src] : [...seek, '-t', seconds.toFixed(3), '-i', src];
   await ffmpeg(['-loglevel', 'error', ...input, '-an', '-vf', visualFilter(step),
     '-c:v', 'libwebp_anim', '-lossless', '0', '-quality', String(quality), '-compression_level', '4',
     '-loop', '0', '-f', 'webp', out]);
@@ -181,7 +215,7 @@ export type BuildOptions = {
 };
 
 export async function buildSoundSticker(opts: BuildOptions): Promise<SoundStickerFiles> {
-  const maxSeconds = opts.maxSeconds ?? Number(process.env.MAX_SECONDS ?? 10);
+  const maxSeconds = opts.maxSeconds ?? Number(process.env.MAX_SECONDS ?? 60);
   const dir = await mkdtemp(join(tmpdir(), 'wa-sound-sticker-'));
   const cleanup = () => rm(dir, { recursive: true, force: true });
   try {
@@ -201,18 +235,36 @@ export async function buildSoundSticker(opts: BuildOptions): Promise<SoundSticke
     const webpPath = join(dir, 'sticker.webp');
     let webp: Buffer | undefined;
     for (let attempt = 0; attempt < 4 && !webp; attempt++) {
-      const ladder: readonly Step[] = visual.isStill ? [[5, 75, 512], [5, 50, 384], [2, 40, 256]] : LADDER;
-      for (let i = 0; i < ladder.length; i++) {
+      const ladder: readonly Step[] = visual.isStill ? [[5, 75, 512], [5, 50, 384], [2, 40, 256], [1, 20, 128]] : LADDER;
+      let first = 0;
+      if (!visual.isStill) {
+        const predicted = await predictSizes(opts.visual, seconds, ladder, dir);
+        const fit = predicted.findIndex(size => size <= budget * PREDICT_MARGIN);
+        first = fit < 0 ? ladder.length - 1 : fit;
+        const [fps, quality, detail] = ladder[first]!;
+        log('convert', `previsão por amostras: começando em ${fps}fps q${quality} ${detail}px (~${kb(predicted[first]!)})`);
+      }
+      for (let i = first; i < ladder.length; i++) {
         const step = ladder[i]!;
         const out = await encodeWebp(opts.visual, visual.isStill, seconds, step, webpPath);
         log('convert', `webp ${seconds.toFixed(2)}s ${step[0]}fps q${step[1]} ${step[2]}px -> ${kb(out.length)}${out.length > budget ? ' (grande demais)' : ''}`);
-        if (out.length <= budget) { webp = out; break; }
+        if (out.length <= budget) {
+          webp = out;
+          if (i === first && i > 0 && out.length < budget * 0.85) {
+            const better = ladder[i - 1]!;
+            const upgradePath = join(dir, 'melhor.webp');
+            const up = await encodeWebp(opts.visual, visual.isStill, seconds, better, upgradePath);
+            log('convert', `sobrou espaço; tentando ${better[0]}fps q${better[1]} ${better[2]}px -> ${kb(up.length)}${up.length > budget ? ' (grande demais)' : ''}`);
+            if (up.length <= budget) webp = up;
+          }
+          break;
+        }
         if (out.length > budget * 2.5) i += 2;
         else if (out.length > budget * 1.6) i += 1;
       }
       if (!webp) {
-        seconds = Math.max(1, seconds * 0.7);
-        log('convert', `nem o degrau mais leve coube; encurtando para ${seconds.toFixed(2)}s`);
+        seconds = Math.max(1, seconds * 0.8);
+        log('convert', `nem no mínimo absoluto coube; último recurso: encurtando para ${seconds.toFixed(2)}s`);
       }
     }
     if (!webp) throw new Error('não consegui deixar o WebP abaixo de 500 KB');
